@@ -262,8 +262,116 @@ def send_system_notification_for_published_batch(batch):
 	frappe.db.set_value("LMS Batch", batch.name, "notification_sent", 1)
 
 
-@frappe.whitelist()
-def create_live_class(
+def _check_live_class_permission(batch_name: str):
+	from lms.lms.doctype.lms_live_class.lms_live_class import can_manage_live_class
+
+	if not can_manage_live_class(batch_name):
+		frappe.throw(_("You do not have permission to create a live class."), frappe.PermissionError)
+
+
+def _prepare_live_class_schedule(batch_name: str, date: str, time: str, title: str, kwargs: dict):
+	"""Validate permissions, idempotency, batch boundaries, and expand recurrence dates."""
+	from frappe.utils import cint
+	from lms.lms.doctype.lms_live_class.recurrence import (
+		format_weekdays,
+		generate_occurrence_dates,
+		parse_weekdays,
+	)
+
+	_check_live_class_permission(batch_name)
+
+	submission_token = (kwargs.get("submission_token") or "").strip() or None
+	repeat_frequency = kwargs.get("repeat_frequency") or "Does not repeat"
+
+	if submission_token:
+		existing = frappe.get_all(
+			"LMS Live Class",
+			filters={"submission_token": submission_token},
+			fields=["name", "recurrence_group", "date", "time", "title"],
+			order_by="occurrence_index asc, date asc",
+		)
+		if existing:
+			if repeat_frequency == "Does not repeat" and len(existing) == 1:
+				return {"existing_result": frappe.get_doc("LMS Live Class", existing[0].name)}
+			return {
+				"existing_result": {
+					"recurrence_group": existing[0].recurrence_group,
+					"count": len(existing),
+					"classes": [frappe.get_doc("LMS Live Class", row.name).as_dict() for row in existing],
+				}
+			}
+
+	batch_dates = (
+		frappe.db.get_value("LMS Batch", batch_name, ["start_date", "end_date"], as_dict=True)
+		if batch_name
+		else None
+	)
+	batch_start = batch_dates.get("start_date") if batch_dates else None
+	batch_end = batch_dates.get("end_date") if batch_dates else None
+
+	weekdays_raw = kwargs.get("recurrence_weekdays")
+	parsed_weekdays = parse_weekdays(weekdays_raw)
+	weekdays_str = format_weekdays(parsed_weekdays)
+
+	occurrence_dates = generate_occurrence_dates(
+		start_date=date,
+		repeat_frequency=repeat_frequency,
+		weekdays=parsed_weekdays,
+		end_type=kwargs.get("recurrence_end_type") or "On Date",
+		end_date=kwargs.get("recurrence_end_date"),
+		occurrence_count=kwargs.get("recurrence_count"),
+		interval=cint(kwargs.get("recurrence_interval") or 1),
+		unit=kwargs.get("recurrence_unit") or "Week",
+		batch_start_date=batch_start,
+		batch_end_date=batch_end,
+	)
+
+	# Prevent duplicate scheduled sessions at the exact same batch/date/time/title
+	occ_date_strs = [d.isoformat() for d in occurrence_dates]
+	duplicates = frappe.get_all(
+		"LMS Live Class",
+		filters={
+			"batch_name": batch_name,
+			"date": ["in", occ_date_strs],
+			"time": time,
+			"title": title,
+			"status": ["!=", "Cancelled"],
+		},
+		pluck="date",
+	)
+	if duplicates:
+		frappe.throw(
+			_("A live class titled '{0}' is already scheduled on {1} at {2}.").format(
+				title, ", ".join(str(d) for d in duplicates), time
+			)
+		)
+
+	is_recurring = repeat_frequency != "Does not repeat"
+	recurrence_group = frappe.generate_hash(length=12) if is_recurring else None
+
+	recurrence_meta = {
+		"status": "Scheduled",
+		"repeat_frequency": repeat_frequency,
+		"recurrence_interval": cint(kwargs.get("recurrence_interval") or 1) if repeat_frequency == "Custom" else 1,
+		"recurrence_unit": (kwargs.get("recurrence_unit") or "Week") if repeat_frequency == "Custom" else None,
+		"recurrence_weekdays": weekdays_str or None,
+		"recurrence_end_type": (kwargs.get("recurrence_end_type") or "On Date") if is_recurring else None,
+		"recurrence_end_date": kwargs.get("recurrence_end_date") if is_recurring else None,
+		"recurrence_count": cint(kwargs.get("recurrence_count") or 0) if is_recurring else None,
+		"recurrence_group": recurrence_group,
+		"submission_token": submission_token,
+	}
+
+	return {
+		"existing_result": None,
+		"occurrence_dates": occ_date_strs,
+		"is_recurring": is_recurring,
+		"recurrence_group": recurrence_group,
+		"recurrence_meta": recurrence_meta,
+	}
+
+
+def _create_single_zoom_live_class(
 	batch_name: str,
 	zoom_account: str,
 	title: str,
@@ -273,12 +381,8 @@ def create_live_class(
 	timezone: str,
 	auto_recording: str,
 	description: str = None,
-	**kwargs
+	extra_fields: dict = None,
 ):
-	roles = frappe.get_roles()
-	if not any(role in roles for role in ["Moderator", "Batch Evaluator"]):
-		frappe.throw(_("You do not have permission to create a live class."))
-
 	payload = {
 		"topic": title,
 		"start_time": format_datetime(f"{date} {time}", "yyyy-MM-ddTHH:mm:ssZ"),
@@ -300,29 +404,78 @@ def create_live_class(
 
 	if response.status_code == 201:
 		data = json.loads(response.text)
-		payload.update(
-			{
-				"doctype": "LMS Live Class",
-				"start_url": data.get("start_url"),
-				"join_url": data.get("join_url"),
-				"meeting_id": data.get("id"),
-				"uuid": data.get("uuid"),
-				"title": title,
-				"host": frappe.session.user,
-				"date": date,
-				"time": time,
-				"batch_name": batch_name,
-				"password": data.get("password"),
-				"description": description,
-				"auto_recording": auto_recording,
-				"zoom_account": zoom_account,
-			}
-		)
-		class_details = frappe.get_doc(payload)
+		doc_data = {
+			"doctype": "LMS Live Class",
+			"start_url": data.get("start_url"),
+			"join_url": data.get("join_url"),
+			"meeting_id": data.get("id"),
+			"uuid": data.get("uuid"),
+			"title": title,
+			"host": frappe.session.user,
+			"date": date,
+			"time": time,
+			"duration": duration,
+			"timezone": timezone,
+			"batch_name": batch_name,
+			"password": data.get("password"),
+			"description": description,
+			"auto_recording": auto_recording,
+			"conferencing_provider": "Zoom",
+			"zoom_account": zoom_account,
+		}
+		if extra_fields:
+			doc_data.update(extra_fields)
+		class_details = frappe.get_doc(doc_data)
 		class_details.save()
+		class_details.reload()
 		return class_details
 	else:
 		frappe.throw(_("Error creating live class. Please try again. {0}").format(response.text))
+
+
+@frappe.whitelist()
+def create_live_class(
+	batch_name: str,
+	zoom_account: str,
+	title: str,
+	duration: int,
+	date: str,
+	time: str,
+	timezone: str,
+	auto_recording: str,
+	description: str = None,
+	**kwargs
+):
+	schedule = _prepare_live_class_schedule(batch_name, date, time, title, kwargs)
+	if schedule.get("existing_result") is not None:
+		return schedule["existing_result"]
+
+	created = []
+	for idx, occ_date in enumerate(schedule["occurrence_dates"], start=1):
+		extra = dict(schedule["recurrence_meta"])
+		extra["occurrence_index"] = idx if schedule["is_recurring"] else None
+		doc = _create_single_zoom_live_class(
+			batch_name=batch_name,
+			zoom_account=zoom_account,
+			title=title,
+			duration=duration,
+			date=occ_date,
+			time=time,
+			timezone=timezone,
+			auto_recording=auto_recording,
+			description=description,
+			extra_fields=extra,
+		)
+		created.append(doc)
+
+	if not schedule["is_recurring"]:
+		return created[0]
+
+	return {
+		"recurrence_group": schedule["recurrence_group"],
+		"count": len(created),
+		"classes": [c.as_dict() for c in created],
+	}
 
 
 @frappe.whitelist()
@@ -337,7 +490,9 @@ def create_google_meet_live_class(
 	description: str = None,
 	**kwargs
 ):
-	frappe.only_for(["Moderator", "Batch Evaluator"])
+	schedule = _prepare_live_class_schedule(batch_name, date, time, title, kwargs)
+	if schedule.get("existing_result") is not None:
+		return schedule["existing_result"]
 
 	google_meet_settings = frappe.get_doc("LMS Google Meet Settings", google_meet_account)
 	if not google_meet_settings.enabled:
@@ -350,12 +505,13 @@ def create_google_meet_live_class(
 			)
 		)
 
-	class_details = frappe.get_doc(
-		{
+	created = []
+	for idx, occ_date in enumerate(schedule["occurrence_dates"], start=1):
+		doc_data = {
 			"doctype": "LMS Live Class",
 			"title": title,
 			"host": frappe.session.user,
-			"date": date,
+			"date": occ_date,
 			"time": time,
 			"duration": duration,
 			"timezone": timezone,
@@ -364,9 +520,21 @@ def create_google_meet_live_class(
 			"conferencing_provider": "Google Meet",
 			"google_meet_account": google_meet_account,
 		}
-	)
-	class_details.save()
-	return class_details
+		doc_data.update(schedule["recurrence_meta"])
+		doc_data["occurrence_index"] = idx if schedule["is_recurring"] else None
+		class_details = frappe.get_doc(doc_data)
+		class_details.save()
+		class_details.reload()
+		created.append(class_details)
+
+	if not schedule["is_recurring"]:
+		return created[0]
+
+	return {
+		"recurrence_group": schedule["recurrence_group"],
+		"count": len(created),
+		"classes": [c.as_dict() for c in created],
+	}
 
 
 def authenticate(zoom_account):

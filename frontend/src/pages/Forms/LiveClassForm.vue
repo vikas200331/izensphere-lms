@@ -19,7 +19,7 @@
 						<FormControl
 							v-model="liveClass.date"
 							type="date"
-							:label="__('Date')"
+							:label="isRecurring ? __('Start Date') : __('Date')"
 							:required="true"
 						/>
 						<FormControl
@@ -66,6 +66,101 @@
 					type="textarea"
 					:label="__('Description')"
 				/>
+
+				<!-- Recurrence Section -->
+				<div class="border-t border-outline-gray-2 pt-4 space-y-4">
+					<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+						<FormControl
+							v-model="liveClass.repeat_frequency"
+							type="select"
+							:options="repeatOptions"
+							:label="__('Repeat')"
+						/>
+						<FormControl
+							v-if="isRecurring"
+							v-model="liveClass.recurrence_end_type"
+							type="select"
+							:options="endTypeOptions"
+							:label="__('Ends')"
+						/>
+					</div>
+
+					<div
+						v-if="liveClass.repeat_frequency === 'Custom'"
+						class="grid grid-cols-1 md:grid-cols-2 gap-4"
+					>
+						<FormControl
+							v-model="liveClass.recurrence_interval"
+							type="number"
+							:label="__('Repeat Every')"
+							:required="true"
+						/>
+						<FormControl
+							v-model="liveClass.recurrence_unit"
+							type="select"
+							:options="unitOptions"
+							:label="__('Recurrence Unit')"
+						/>
+					</div>
+
+					<div v-if="showWeekdaySelector" class="space-y-1.5">
+						<label class="block text-xs text-ink-gray-6">
+							{{ __('Repeat On') }}
+						</label>
+						<div class="flex flex-wrap gap-2">
+							<button
+								v-for="day in weekdayOptions"
+								:key="day.value"
+								type="button"
+								data-testid="recurrence-weekday"
+								class="px-3 py-1.5 text-xs font-medium rounded-md border transition-colors"
+								:class="
+									selectedWeekdays.includes(day.value)
+										? 'bg-slate-900 text-white border-slate-900'
+										: 'bg-white text-ink-gray-7 border-outline-gray-2 hover:border-outline-gray-4'
+								"
+								@click="toggleWeekday(day.value)"
+							>
+								{{ __(day.label) }}
+							</button>
+						</div>
+					</div>
+
+					<div
+						v-if="isRecurring"
+						class="grid grid-cols-1 md:grid-cols-2 gap-4"
+					>
+						<FormControl
+							v-if="liveClass.recurrence_end_type === 'On Date'"
+							v-model="liveClass.recurrence_end_date"
+							type="date"
+							:label="__('End Date')"
+							:required="true"
+						/>
+						<FormControl
+							v-else
+							v-model="liveClass.recurrence_count"
+							type="number"
+							:label="__('Number of Occurrences')"
+							:required="true"
+						/>
+					</div>
+
+					<div
+						v-if="isRecurring && previewDates.length"
+						data-testid="recurrence-preview"
+						class="rounded-lg border border-outline-gray-2 bg-surface-gray-1 p-3 text-xs text-ink-gray-7 space-y-1"
+					>
+						<div class="font-medium text-ink-gray-9">
+							{{
+								__('{0} sessions will be scheduled', [previewDates.length])
+							}}
+						</div>
+						<div class="text-ink-gray-6">
+							{{ previewSummary }}
+						</div>
+					</div>
+				</div>
 			</div>
 		</template>
 		<template #actions>
@@ -95,7 +190,7 @@ import {
 	FormControl,
 	toast,
 } from 'frappe-ui'
-import { computed, reactive, inject, onMounted } from 'vue'
+import { computed, reactive, ref, inject, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getTimezones, getUserTimezone } from '@/utils/'
 import FormShell from '@/components/FormShell.vue'
@@ -138,7 +233,12 @@ const conferencingProvider = computed(
 )
 
 const isAdmin = computed(() =>
-	Boolean(user.data?.is_moderator || user.data?.is_evaluator)
+	Boolean(
+		user.data?.is_moderator ||
+			user.data?.is_evaluator ||
+			user.data?.is_system_manager ||
+			user.data?.is_instructor
+	)
 )
 
 // Copied from LiveClass.vue's canCreateClass()/hasProviderAccount(), which gate
@@ -168,6 +268,13 @@ const refusal = computed(() => {
 	return null
 })
 
+const generateSubmissionToken = () => {
+	if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+		return crypto.randomUUID()
+	}
+	return `lc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 const liveClass = reactive({
 	title: '',
 	description: '',
@@ -178,6 +285,187 @@ const liveClass = reactive({
 	auto_recording: 'No Recording',
 	batch: props.batchName,
 	host: user.data?.name,
+	repeat_frequency: 'Does not repeat',
+	recurrence_interval: 1,
+	recurrence_unit: 'Week',
+	recurrence_weekdays: '',
+	recurrence_end_type: 'On Date',
+	recurrence_end_date: '',
+	recurrence_count: 4,
+	submission_token: generateSubmissionToken(),
+})
+
+const selectedWeekdays = ref([])
+const isSubmitting = ref(false)
+
+const repeatOptions = [
+	{ label: 'Does not repeat', value: 'Does not repeat' },
+	{ label: 'Daily', value: 'Daily' },
+	{ label: 'Weekly', value: 'Weekly' },
+	{ label: 'Biweekly', value: 'Biweekly' },
+	{ label: 'Monthly', value: 'Monthly' },
+	{ label: 'Custom', value: 'Custom' },
+]
+
+const endTypeOptions = [
+	{ label: 'On Date', value: 'On Date' },
+	{ label: 'After Occurrences', value: 'After Occurrences' },
+]
+
+const unitOptions = [
+	{ label: 'Day', value: 'Day' },
+	{ label: 'Week', value: 'Week' },
+	{ label: 'Month', value: 'Month' },
+]
+
+const weekdayOptions = [
+	{ label: 'Mon', value: 'MO', idx: 1 },
+	{ label: 'Tue', value: 'TU', idx: 2 },
+	{ label: 'Wed', value: 'WE', idx: 3 },
+	{ label: 'Thu', value: 'TH', idx: 4 },
+	{ label: 'Fri', value: 'FR', idx: 5 },
+	{ label: 'Sat', value: 'SA', idx: 6 },
+	{ label: 'Sun', value: 'SU', idx: 0 },
+]
+
+const isRecurring = computed(
+	() =>
+		Boolean(liveClass.repeat_frequency) &&
+		liveClass.repeat_frequency !== 'Does not repeat'
+)
+
+const showWeekdaySelector = computed(() => {
+	if (!isRecurring.value) return false
+	return (
+		liveClass.repeat_frequency === 'Weekly' ||
+		liveClass.repeat_frequency === 'Biweekly' ||
+		(liveClass.repeat_frequency === 'Custom' &&
+			liveClass.recurrence_unit === 'Week')
+	)
+})
+
+const toggleWeekday = (code) => {
+	if (selectedWeekdays.value.includes(code)) {
+		if (selectedWeekdays.value.length > 1) {
+			selectedWeekdays.value = selectedWeekdays.value.filter((d) => d !== code)
+		}
+	} else {
+		selectedWeekdays.value = [...selectedWeekdays.value, code]
+	}
+	liveClass.recurrence_weekdays = selectedWeekdays.value.join(',')
+}
+
+watch(
+	() => liveClass.date,
+	(newDate) => {
+		if (!newDate) return
+		const parsed = new Date(`${newDate}T00:00:00`)
+		if (Number.isNaN(parsed.getTime())) return
+		const jsDay = parsed.getDay() // 0=Sun..6=Sat
+		const match = weekdayOptions.find((d) => d.idx === jsDay)
+		if (match && selectedWeekdays.value.length === 0) {
+			selectedWeekdays.value = [match.value]
+			liveClass.recurrence_weekdays = match.value
+		}
+	}
+)
+
+const previewDates = computed(() => {
+	if (!isRecurring.value || !liveClass.date) return []
+	const start = new Date(`${liveClass.date}T00:00:00`)
+	if (Number.isNaN(start.getTime())) return []
+
+	const endType = liveClass.recurrence_end_type || 'On Date'
+	const maxCount =
+		endType === 'After Occurrences'
+			? Math.min(Math.max(Number(liveClass.recurrence_count) || 0, 0), 100)
+			: 100
+	const endDate =
+		endType === 'On Date' && liveClass.recurrence_end_date
+			? new Date(`${liveClass.recurrence_end_date}T00:00:00`)
+			: null
+
+	if (endType === 'On Date' && (!endDate || endDate < start)) return []
+	if (endType === 'After Occurrences' && maxCount < 1) return []
+
+	const freq = liveClass.repeat_frequency
+	const interval =
+		freq === 'Custom'
+			? Math.max(Number(liveClass.recurrence_interval) || 1, 1)
+			: freq === 'Biweekly'
+				? 2
+				: 1
+	const unit =
+		freq === 'Daily'
+			? 'Day'
+			: freq === 'Monthly'
+				? 'Month'
+				: freq === 'Custom'
+					? liveClass.recurrence_unit || 'Week'
+					: 'Week'
+
+	const results = []
+	const canAdd = (d) => {
+		if (results.length >= 100) return false
+		if (endType === 'On Date') return d <= endDate
+		return results.length < maxCount
+	}
+	const fmt = (d) => d.toISOString().slice(0, 10)
+
+	if (unit === 'Day') {
+		const cur = new Date(start)
+		while (canAdd(cur)) {
+			results.push(fmt(cur))
+			cur.setDate(cur.getDate() + interval)
+		}
+	} else if (unit === 'Week') {
+		const dayOrder = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
+		const active = selectedWeekdays.value.length
+			? dayOrder.filter((c) => selectedWeekdays.value.includes(c))
+			: [weekdayOptions.find((w) => w.idx === start.getDay())?.value || 'MO']
+		const startOffset = (start.getDay() + 6) % 7 // Mon=0..Sun=6
+		const weekMonday = new Date(start)
+		weekMonday.setDate(weekMonday.getDate() - startOffset)
+
+		let weekIdx = 0
+		while (weekIdx < 520) {
+			const ws = new Date(weekMonday)
+			ws.setDate(ws.getDate() + weekIdx * interval * 7)
+			if (endType === 'On Date' && ws > endDate) break
+			if (endType === 'After Occurrences' && results.length >= maxCount) break
+			for (const code of active) {
+				const offset = dayOrder.indexOf(code)
+				const cand = new Date(ws)
+				cand.setDate(cand.getDate() + offset)
+				if (cand < start) continue
+				if (!canAdd(cand)) break
+				results.push(fmt(cand))
+			}
+			weekIdx++
+		}
+	} else if (unit === 'Month') {
+		const anchorDay = start.getDate()
+		let m = 0
+		while (m < 120) {
+			const targetMonthIdx = start.getMonth() + m * interval
+			const year = start.getFullYear() + Math.floor(targetMonthIdx / 12)
+			const month = ((targetMonthIdx % 12) + 12) % 12
+			const lastDay = new Date(year, month + 1, 0).getDate()
+			const cand = new Date(year, month, Math.min(anchorDay, lastDay))
+			if (!canAdd(cand)) break
+			results.push(fmt(cand))
+			m++
+		}
+	}
+
+	return results
+})
+
+const previewSummary = computed(() => {
+	const dates = previewDates.value
+	if (!dates.length) return ''
+	if (dates.length <= 4) return dates.join(', ')
+	return `${dates.slice(0, 3).join(', ')} ... ${dates[dates.length - 1]}`
 })
 
 onMounted(() => {
@@ -244,7 +532,9 @@ const reloadLiveClassList = () => {
 }
 
 const submitLiveClass = () => {
-	if (refusal.value) return
+	if (refusal.value || isSubmitting.value) return
+	isSubmitting.value = true
+	liveClass.recurrence_weekdays = selectedWeekdays.value.join(',')
 	const resource =
 		conferencingProvider.value === 'Google Meet'
 			? createGoogleMeetLiveClass
@@ -256,11 +546,17 @@ const submitLiveClass = () => {
 		validate() {
 			validateFormFields()
 		},
-		onSuccess() {
+		onSuccess(res) {
+			isSubmitting.value = false
+			liveClass.submission_token = generateSubmissionToken()
+			if (res?.count && res.count > 1) {
+				toast.success(__('{0} recurring live classes scheduled.', [res.count]))
+			}
 			reloadLiveClassList()
 			close()
 		},
 		onError(err) {
+			isSubmitting.value = false
 			toast.error(err.messages?.[0] || err)
 			console.error(err)
 		},

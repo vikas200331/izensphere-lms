@@ -1,15 +1,17 @@
 # Copyright (c) 2023, Frappe and contributors
 # For license information, please see license.txt
 
+import json
 from datetime import timedelta
 
 import frappe
 import requests
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, format_date, format_time, get_datetime, nowdate
+from frappe.utils import cint, format_date, format_datetime, format_time, get_datetime, nowdate
 
 from lms.lms.doctype.lms_batch.lms_batch import authenticate
+from lms.lms.doctype.lms_live_class.recurrence import validate_batch_boundaries
 
 
 class LMSLiveClass(Document):
@@ -17,7 +19,7 @@ class LMSLiveClass(Document):
 		self.create_calendar_event()
 
 	def on_update(self):
-		if not self.event:
+		if not self.event or self.status == "Cancelled":
 			return
 
 		if (
@@ -25,6 +27,7 @@ class LMSLiveClass(Document):
 			and not self.has_value_changed("time")
 			and not self.has_value_changed("duration")
 			and not self.has_value_changed("title")
+			and not self.has_value_changed("timezone")
 		):
 			return
 
@@ -170,6 +173,7 @@ def send_live_class_reminder():
 		"LMS Live Class",
 		{
 			"date": nowdate(),
+			"status": ["!=", "Cancelled"],
 		},
 		["name", "batch_name", "title", "date", "time"],
 	)
@@ -212,6 +216,7 @@ def update_attendance():
 			"uuid": ["is", "set"],
 			"attendees": ["is", "not set"],
 			"conferencing_provider": ["!=", "Google Meet"],
+			"status": ["!=", "Cancelled"],
 		},
 		["name", "uuid", "zoom_account"],
 	)
@@ -265,10 +270,118 @@ def get_minutes(duration_in_seconds):
 	return 0
 
 
+def can_manage_live_class(batch_name=None, user=None):
+	"""Return True if user is an administrator, moderator, evaluator, or batch instructor."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return True
+
+	roles = frappe.get_roles(user)
+	if any(r in roles for r in ("System Manager", "Moderator", "Batch Evaluator")):
+		return True
+
+	if "Instructor" in roles:
+		if not batch_name:
+			return True
+		return bool(
+			frappe.db.exists(
+				"Course Instructor",
+				{"parenttype": "LMS Batch", "parent": batch_name, "instructor": user},
+			)
+		)
+
+	return False
+
+
+@frappe.whitelist()
+def cancel_live_class(name: str):
+	"""Cancel a single LMS Live Class occurrence and remove its linked calendar event."""
+	doc = frappe.get_doc("LMS Live Class", name)
+	if not can_manage_live_class(doc.batch_name):
+		frappe.throw(_("You do not have permission to cancel this live class."), frappe.PermissionError)
+
+	if doc.status == "Cancelled":
+		return doc
+
+	linked_event = doc.event
+	doc.status = "Cancelled"
+	doc.event = None
+	doc.save(ignore_permissions=True)
+
+	if linked_event and frappe.db.exists("Event", linked_event):
+		try:
+			frappe.delete_doc("Event", linked_event, force=True, ignore_permissions=True)
+		except Exception as e:
+			frappe.log_error(f"Failed deleting event {linked_event} on cancel: {e}", "Live Class Cancel")
+
+	return doc
+
+
+@frappe.whitelist()
+def reschedule_live_class(
+	name: str,
+	date: str,
+	time: str,
+	duration: int | None = None,
+	timezone: str | None = None,
+):
+	"""Reschedule a single LMS Live Class occurrence and sync its calendar/Zoom meeting."""
+	doc = frappe.get_doc("LMS Live Class", name)
+	if not can_manage_live_class(doc.batch_name):
+		frappe.throw(_("You do not have permission to reschedule this live class."), frappe.PermissionError)
+
+	if doc.batch_name:
+		batch_dates = frappe.db.get_value(
+			"LMS Batch", doc.batch_name, ["start_date", "end_date"], as_dict=True
+		)
+		if batch_dates:
+			from frappe.utils import getdate
+
+			validate_batch_boundaries(
+				[getdate(date)],
+				batch_dates.get("start_date"),
+				batch_dates.get("end_date"),
+			)
+
+	doc.date = date
+	doc.time = time
+	if duration is not None:
+		doc.duration = cint(duration)
+	if timezone:
+		doc.timezone = timezone
+	if doc.status == "Cancelled":
+		doc.status = "Scheduled"
+
+	if doc.conferencing_provider == "Zoom" and doc.meeting_id and doc.zoom_account:
+		try:
+			headers = {
+				"Authorization": "Bearer " + authenticate(doc.zoom_account),
+				"content-type": "application/json",
+			}
+			payload = {
+				"start_time": format_datetime(f"{doc.date} {doc.time}", "yyyy-MM-ddTHH:mm:ssZ"),
+				"duration": cint(doc.duration),
+				"timezone": doc.timezone,
+			}
+			requests.patch(
+				f"https://api.zoom.us/v2/meetings/{doc.meeting_id}",
+				headers=headers,
+				data=json.dumps(payload),
+			)
+		except Exception as e:
+			frappe.log_error(f"Failed updating Zoom meeting {doc.meeting_id}: {e}", "Live Class Reschedule")
+
+	doc.save(ignore_permissions=True)
+	if not doc.event:
+		doc.create_calendar_event()
+		doc.reload()
+
+	return doc
+
+
 def has_permission(doc, ptype="read", user=None):
 	user = user or frappe.session.user
-	roles = frappe.get_roles(user)
-	if "Moderator" in roles or "Batch Evaluator" in roles:
+	if can_manage_live_class(getattr(doc, "batch_name", None), user):
 		return True
 
 	if ptype not in ("read", "select", "print"):
@@ -293,10 +406,17 @@ def get_permission_query_conditions(user=None):
 		return ""
 
 	roles = frappe.get_roles(user)
-	if "Moderator" in roles or "Batch Evaluator" in roles:
+	if any(r in roles for r in ("System Manager", "Moderator", "Batch Evaluator")):
 		return ""
 
 	escaped = frappe.db.escape(user)
+	if "Instructor" in roles:
+		return f"""(`tabLMS Live Class`.batch_name in (
+			select parent from `tabCourse Instructor` where parenttype = 'LMS Batch' and instructor = {escaped}
+		) or `tabLMS Live Class`.batch_name in (
+			select batch from `tabLMS Batch Enrollment` where member = {escaped}
+		))"""
+
 	return f"""(`tabLMS Live Class`.batch_name in (
 		select batch from `tabLMS Batch Enrollment` where member = {escaped}
 	))"""

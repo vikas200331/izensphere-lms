@@ -80,6 +80,7 @@ vi.mock('frappe-ui', () => ({
 		props: ['label'],
 		template: `<div><label v-if="label">{{ label }}</label><slot /></div>`,
 	},
+	Badge: { inheritAttrs: false, template: `<span><slot /></span>` },
 	Tooltip: { inheritAttrs: false, template: `<div><slot /></div>` },
 }))
 
@@ -160,6 +161,7 @@ const FIELD_LABELS = [
 	'Timezone',
 	'Auto Recording',
 	'Description',
+	'Repeat',
 ]
 
 describe('LiveClassForm as a route', () => {
@@ -271,6 +273,26 @@ describe('LiveClassForm as a route', () => {
 		const meetWrapper = await mountForm(meetRouter, moderator)
 		await meetWrapper.find('[data-testid="live-class-save"]').trigger('click')
 		expect(meetSubmit).toHaveBeenCalledTimes(1)
+	})
+
+	it('reveals recurrence controls and weekday toggles when Repeat is changed from Does not repeat', async () => {
+		const router = makeRouter()
+		await router.push('/batches/B1/live-class/new')
+		const wrapper = await mountForm(router, moderator)
+
+		const repeatInput = wrapper
+			.findAll('input')
+			.find((el) =>
+				el.element.closest('label')?.textContent?.includes('Repeat')
+			)
+		expect(repeatInput).toBeTruthy()
+		await repeatInput!.setValue('Weekly')
+		await flushPromises()
+
+		expect(wrapper.text()).toContain('Start Date')
+		expect(wrapper.text()).toContain('Ends')
+		expect(wrapper.text()).toContain('Repeat On')
+		expect(wrapper.findAll('[data-testid="recurrence-weekday"]')).toHaveLength(7)
 	})
 
 	it('refreshes the Classes tab list after a create, by cache key', async () => {

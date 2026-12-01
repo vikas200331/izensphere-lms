@@ -33,7 +33,20 @@
   "section_break_yrpq",
   "start_url",
   "column_break_yokr",
-  "join_url"
+  "join_url",
+  "section_break_recurrence",
+  "status",
+  "repeat_frequency",
+  "recurrence_interval",
+  "recurrence_unit",
+  "recurrence_weekdays",
+  "column_break_recurrence",
+  "recurrence_end_type",
+  "recurrence_end_date",
+  "recurrence_count",
+  "recurrence_group",
+  "occurrence_index",
+  "submission_token"
  ],
  "fields": [
   {
@@ -188,6 +201,93 @@
   {
    "fieldname": "column_break_aony",
    "fieldtype": "Column Break"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_break_recurrence",
+   "fieldtype": "Section Break",
+   "label": "Recurrence & Status"
+  },
+  {
+   "default": "Scheduled",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "Scheduled\nCancelled"
+  },
+  {
+   "default": "Does not repeat",
+   "fieldname": "repeat_frequency",
+   "fieldtype": "Select",
+   "label": "Repeat",
+   "options": "Does not repeat\nDaily\nWeekly\nBiweekly\nMonthly\nCustom"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.repeat_frequency=='Custom'",
+   "fieldname": "recurrence_interval",
+   "fieldtype": "Int",
+   "label": "Repeat Every"
+  },
+  {
+   "default": "Week",
+   "depends_on": "eval:doc.repeat_frequency=='Custom'",
+   "fieldname": "recurrence_unit",
+   "fieldtype": "Select",
+   "label": "Recurrence Unit",
+   "options": "Day\nWeek\nMonth"
+  },
+  {
+   "depends_on": "eval:['Weekly','Biweekly','Custom'].includes(doc.repeat_frequency)",
+   "fieldname": "recurrence_weekdays",
+   "fieldtype": "Data",
+   "label": "Weekdays"
+  },
+  {
+   "fieldname": "column_break_recurrence",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "On Date",
+   "depends_on": "eval:doc.repeat_frequency && doc.repeat_frequency!='Does not repeat'",
+   "fieldname": "recurrence_end_type",
+   "fieldtype": "Select",
+   "label": "Ends",
+   "options": "On Date\nAfter Occurrences"
+  },
+  {
+   "depends_on": "eval:doc.repeat_frequency && doc.repeat_frequency!='Does not repeat' && doc.recurrence_end_type=='On Date'",
+   "fieldname": "recurrence_end_date",
+   "fieldtype": "Date",
+   "label": "End Date"
+  },
+  {
+   "depends_on": "eval:doc.repeat_frequency && doc.repeat_frequency!='Does not repeat' && doc.recurrence_end_type=='After Occurrences'",
+   "fieldname": "recurrence_count",
+   "fieldtype": "Int",
+   "label": "Number of Occurrences"
+  },
+  {
+   "fieldname": "recurrence_group",
+   "fieldtype": "Data",
+   "label": "Recurrence Group",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "occurrence_index",
+   "fieldtype": "Int",
+   "label": "Occurrence Index",
+   "read_only": 1
+  },
+  {
+   "fieldname": "submission_token",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Submission Token",
+   "read_only": 1,
+   "search_index": 1
   }
  ],
  "grid_page_length": 50,
@@ -249,6 +349,18 @@
    "read": 1,
    "report": 1,
    "role": "Batch Evaluator",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Instructor",
    "share": 1,
    "write": 1
   }
