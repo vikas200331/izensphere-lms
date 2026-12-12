@@ -274,7 +274,7 @@ override_whitelisted_methods = {
 
 # Add all simple route rules here
 website_route_rules = [
-	{"from_route": "/", "to_route": "index"},
+	{"from_route": "/lms-website", "to_route": "index"},
 	{"from_route": "/portal", "to_route": "portal"},
 	{"from_route": "/lms-portal", "to_route": "portal"},
 	{"from_route": f"/{get_lms_path()}/<path:app_path>", "to_route": "_lms"},
