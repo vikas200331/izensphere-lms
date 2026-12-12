@@ -39,7 +39,7 @@
 						<h2 class="text-lg font-bold">{{ __('Multi-Provider AI Architecture') }}</h2>
 					</div>
 					<p class="text-xs text-violet-200 leading-relaxed max-w-2xl">
-						{{ __('Izensphere LMS supports local AI via Ollama, OpenAI Cloud AI, and Claude AI (Anthropic). Seamlessly switch providers to power AI Quiz Generation, Question Papers, Question Bank, and AI Learning & Practice without altering your course data.') }}
+						{{ __('LMS Sphere supports local AI via Ollama, OpenAI Cloud AI, and Claude AI (Anthropic). Seamlessly switch providers to power AI Quiz Generation, Question Papers, Question Bank, and AI Learning & Practice without altering your course data.') }}
 					</p>
 				</div>
 				<Badge

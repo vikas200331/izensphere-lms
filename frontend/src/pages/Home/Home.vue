@@ -37,7 +37,7 @@
 							{{ __('Welcome back') }}, {{ user.data?.full_name }}
 						</h1>
 						<span class="iz-badge iz-badge-primary">
-							Izensphere LMS
+							LMS Sphere
 						</span>
 					</div>
 					<p class="text-sm" style="color: var(--iz-text-secondary)">
